@@ -12,4 +12,5 @@
     <string name="enable_accessibility">Enable Accessibility Service</string>
     <string name="accessibility_not_enabled">Accessibility service not enabled. Please enable Yomidroid in Settings → Accessibility.</string>
     <string name="decoupled_tile_label">Decoupled</string>
+    <string name="intake_label">Analyze in Yomidroid</string>
 </resources>

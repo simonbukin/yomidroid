@@ -19,6 +19,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.Inbox
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.Refresh
@@ -46,6 +47,7 @@ import com.yomidroid.dictionary.DictionaryEntry
 import com.yomidroid.dictionary.DictionaryWordMatch
 import com.yomidroid.dictionary.LookupResultRepository
 import com.yomidroid.grammar.*
+import com.yomidroid.intake.IntakeRepository
 import com.yomidroid.ocr.OcrResultRepository
 import com.yomidroid.translation.BackendStatus
 import com.yomidroid.translation.InterlinearMorpheme
@@ -75,7 +77,10 @@ private enum class NowTab(val label: String) {
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun NowScreen(onOpenKanji: ((String) -> Unit)? = null) {
+fun NowScreen(
+    onOpenKanji: ((String) -> Unit)? = null,
+    onOpenReceivedLog: (() -> Unit)? = null
+) {
     val context = LocalContext.current
     val colorConfigManager = remember { ColorConfigManager(context) }
     val isDecoupledMode = remember { colorConfigManager.isDecoupledMode() }
@@ -109,6 +114,11 @@ fun NowScreen(onOpenKanji: ((String) -> Unit)? = null) {
         }
     }
 
+    // Text sent from another app (see MainActivity.handleTextIntent): load it
+    // into the shared sentence, switch to Parse and auto-run the analysis.
+    val pendingAnalyze by IntakeRepository.pending.collectAsState()
+    var autoAnalyzePending by remember { mutableStateOf(false) }
+
     val onSentenceChange: (String) -> Unit = { newValue ->
         sentence = newValue
         userInteracted = true
@@ -129,10 +139,32 @@ fun NowScreen(onOpenKanji: ((String) -> Unit)? = null) {
         if (ocrEditActive) selectedTab = NowTab.LOOKUP
     }
 
+    LaunchedEffect(pendingAnalyze?.seq) {
+        val request = pendingAnalyze ?: return@LaunchedEffect
+        IntakeRepository.consume(request)
+        sentence = request.text
+        userInteracted = false
+        // Don't let an older OCR scan immediately replace the received text.
+        lastConsumedTimestamp = timestamp
+        lastConsumedSelected = latestSelectedSentence
+        loadVersion++
+        autoAnalyzePending = true
+        selectedTab = NowTab.PARSE
+    }
+
     Scaffold(
         topBar = {
             Column {
-                TopAppBar(title = { Text("Now") })
+                TopAppBar(
+                    title = { Text("Now") },
+                    actions = {
+                        if (onOpenReceivedLog != null) {
+                            IconButton(onClick = onOpenReceivedLog) {
+                                Icon(Icons.Default.Inbox, contentDescription = "Received texts")
+                            }
+                        }
+                    }
+                )
                 TabRow(
                     selectedTabIndex = visibleTabs.indexOf(selectedTab).coerceAtLeast(0)
                 ) {
@@ -156,7 +188,9 @@ fun NowScreen(onOpenKanji: ((String) -> Unit)? = null) {
                     onInteracted = onInteracted,
                     showFreshScanBanner = showFreshScanBanner,
                     onLoadLatestScan = ::loadLatestScan,
-                    loadVersion = loadVersion
+                    loadVersion = loadVersion,
+                    autoAnalyze = autoAnalyzePending,
+                    onAutoAnalyzeConsumed = { autoAnalyzePending = false }
                 )
                 NowTab.TRANSLATE -> TranslateTab(
                     sentence = sentence,
@@ -445,7 +479,9 @@ private fun ParseTab(
     onInteracted: () -> Unit,
     showFreshScanBanner: Boolean,
     onLoadLatestScan: () -> Unit,
-    loadVersion: Int
+    loadVersion: Int,
+    autoAnalyze: Boolean = false,
+    onAutoAnalyzeConsumed: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -458,18 +494,14 @@ private fun ParseTab(
     var resolvedGrammar by remember { mutableStateOf<List<ResolvedGrammarPoint>>(emptyList()) }
     var bunsetsuLookups by remember { mutableStateOf<List<BunsetsuLookups>>(emptyList()) }
     var isAnalyzing by remember { mutableStateOf(false) }
+    // Lines can arrive faster than an analysis finishes: only the newest run may publish results.
+    var analysisGen by remember { mutableStateOf(0) }
 
-    LaunchedEffect(loadVersion) {
-        if (loadVersion > 0) {
-            analysisResult = null
-            resolvedGrammar = emptyList()
-            bunsetsuLookups = emptyList()
-        }
-    }
-
-    fun runAnalysis() {
+    fun runAnalysis(markInteracted: Boolean = true) {
         if (sentence.isBlank()) return
-        onInteracted()
+        if (markInteracted) onInteracted()
+        val gen = ++analysisGen
+        val sentence = sentence
         scope.launch {
             isAnalyzing = true
             val result = analyzer.analyze(sentence)
@@ -487,10 +519,28 @@ private fun ParseTab(
                     )
                 }
             }
+            if (gen != analysisGen) return@launch
             analysisResult = result
             resolvedGrammar = resolved
             bunsetsuLookups = lookups
             isAnalyzing = false
+        }
+    }
+
+    LaunchedEffect(loadVersion) {
+        if (loadVersion > 0) {
+            analysisResult = null
+            resolvedGrammar = emptyList()
+            bunsetsuLookups = emptyList()
+        }
+    }
+
+    // Text received from another app: analyze it right away. Declared after the
+    // reset effect so a same-frame reset runs first.
+    LaunchedEffect(autoAnalyze) {
+        if (autoAnalyze) {
+            onAutoAnalyzeConsumed()
+            runAnalysis(markInteracted = false)
         }
     }
 

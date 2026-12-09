@@ -42,7 +42,32 @@
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
+            <!-- Text intake: open the text in Now → Parse and log it (see intake/TextIntake.kt).
+                 Hookerino sends com.yomidroid.action.ANALYZE with EXTRA_TEXT (+ SOURCE / SPEAKER). -->
+            <intent-filter>
+                <action android:name="com.yomidroid.action.ANALYZE" />
+                <category android:name="android.intent.category.DEFAULT" />
+            </intent-filter>
+            <intent-filter android:label="@string/intake_label">
+                <action android:name="android.intent.action.SEND" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="text/plain" />
+            </intent-filter>
+            <intent-filter android:label="@string/intake_label">
+                <action android:name="android.intent.action.PROCESS_TEXT" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="text/plain" />
+            </intent-filter>
         </activity>
+
+        <!-- Text intake, broadcast flavour (Hookerino auto mode): updates a visible analyzer in place. -->
+        <receiver
+            android:name=".intake.IntakeReceiver"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="com.yomidroid.action.ANALYZE" />
+            </intent-filter>
+        </receiver>
 
         <!-- FileProvider for sharing screenshots with AnkiDroid -->
         <provider

@@ -146,18 +146,74 @@ interface GrammarSentenceDao {
 }
 
 /**
+ * A piece of text another app sent to Yomidroid (Hookerino game-text hook,
+ * share sheet, PROCESS_TEXT selection menu). Kept as a reading log.
+ */
+@Entity(
+    tableName = "received_texts",
+    indices = [Index(value = ["timestamp"])]
+)
+data class ReceivedTextEntity(
+    @PrimaryKey(autoGenerate = true)
+    val id: Long = 0,
+
+    @ColumnInfo(name = "text")
+    val text: String,
+
+    @ColumnInfo(name = "timestamp")
+    val timestamp: Long = System.currentTimeMillis(),
+
+    /** Human label of where it came from, e.g. the game title Hookerino reports. */
+    @ColumnInfo(name = "source")
+    val source: String? = null,
+
+    @ColumnInfo(name = "speaker")
+    val speaker: String? = null,
+
+    /** Sending package, when known (e.g. app.hookerino). */
+    @ColumnInfo(name = "source_package")
+    val sourcePackage: String? = null,
+
+    /** Which intent delivered it: analyze / send / process_text. */
+    @ColumnInfo(name = "via")
+    val via: String? = null
+)
+
+@Dao
+interface ReceivedTextDao {
+    @Query("SELECT * FROM received_texts ORDER BY timestamp DESC, id DESC")
+    fun observeAll(): kotlinx.coroutines.flow.Flow<List<ReceivedTextEntity>>
+
+    @Query("SELECT * FROM received_texts ORDER BY timestamp DESC, id DESC LIMIT 1")
+    suspend fun getMostRecent(): ReceivedTextEntity?
+
+    @Insert
+    suspend fun insert(entry: ReceivedTextEntity): Long
+
+    @Query("DELETE FROM received_texts WHERE id = :id")
+    suspend fun delete(id: Long)
+
+    @Query("DELETE FROM received_texts")
+    suspend fun deleteAll()
+
+    @Query("SELECT COUNT(*) FROM received_texts")
+    suspend fun count(): Int
+}
+
+/**
  * Room database for app-managed data (history and grammar sentences).
  * The dictionary is stored separately in DictionaryDb.
  */
 @Database(
-    entities = [LookupHistoryEntity::class, GrammarSentenceEntity::class],
-    version = 4,
+    entities = [LookupHistoryEntity::class, GrammarSentenceEntity::class, ReceivedTextEntity::class],
+    version = 5,
     exportSchema = false
 )
 @TypeConverters(Converters::class)
 abstract class AppDatabase : RoomDatabase() {
     abstract fun historyDao(): LookupHistoryDao
     abstract fun grammarSentenceDao(): GrammarSentenceDao
+    abstract fun receivedTextDao(): ReceivedTextDao
 
     companion object {
         @Volatile
@@ -189,6 +245,24 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
+        /** Additive only: new received_texts table for the text-intake log. */
+        internal val MIGRATION_4_5 = object : androidx.room.migration.Migration(4, 5) {
+            override fun migrate(db: androidx.sqlite.db.SupportSQLiteDatabase) {
+                db.execSQL("""
+                    CREATE TABLE IF NOT EXISTS `received_texts` (
+                        `id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        `text` TEXT NOT NULL,
+                        `timestamp` INTEGER NOT NULL,
+                        `source` TEXT,
+                        `speaker` TEXT,
+                        `source_package` TEXT,
+                        `via` TEXT
+                    )
+                """)
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_received_texts_timestamp` ON `received_texts` (`timestamp`)")
+            }
+        }
+
         fun getInstance(context: Context): AppDatabase {
             return INSTANCE ?: synchronized(this) {
                 val instance = Room.databaseBuilder(
@@ -196,7 +270,7 @@ abstract class AppDatabase : RoomDatabase() {
                     AppDatabase::class.java,
                     "yomidroid_history.db"
                 )
-                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4)
+                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5)
                     .build()
                 INSTANCE = instance
                 instance
