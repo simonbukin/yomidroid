@@ -20,10 +20,14 @@ object IntakeRepository {
     private const val TAG = "IntakeRepository"
 
     /** A request for the analyzer to show + analyze [text]. [seq] makes repeated identical sends distinct. */
-    data class AnalyzeRequest(val seq: Long, val text: String)
+    data class AnalyzeRequest(val seq: Long, val text: String, val fromGame: Boolean = false, val speaker: String? = null)
 
     private val _pending = MutableStateFlow<AnalyzeRequest?>(null)
     val pending: StateFlow<AnalyzeRequest?> = _pending.asStateFlow()
+
+    /** The last text handed to the analyzer (kept after it's consumed), so Parse can label it with its speaker. */
+    private val _current = MutableStateFlow<AnalyzeRequest?>(null)
+    val current: StateFlow<AnalyzeRequest?> = _current.asStateFlow()
     private var seq = 0L
 
     // One writer, in arrival order: bursts of lines keep their order and the duplicate check sees the previous row.
@@ -32,7 +36,12 @@ object IntakeRepository {
 
     /** Text received from another app: log it, then open it in the analyzer. */
     fun receive(context: Context, incoming: IncomingText) {
-        requestAnalyze(incoming.text)
+        // ANALYZE comes from a game-text sender (Hookerino): the reader's hands are on the game's pad
+        requestAnalyze(
+            incoming.text,
+            fromGame = incoming.via == TextIntake.viaForAction(TextIntake.ACTION_ANALYZE),
+            speaker = incoming.speaker,
+        )
         val dao = AppDatabase.getInstance(context).receivedTextDao()
         val now = System.currentTimeMillis()
         scope.launch {
@@ -58,9 +67,11 @@ object IntakeRepository {
 
     /** Open [text] in the analyzer without logging (e.g. re-opening a log entry). */
     @Synchronized
-    fun requestAnalyze(text: String) {
+    fun requestAnalyze(text: String, fromGame: Boolean = false, speaker: String? = null) {
         seq += 1
-        _pending.value = AnalyzeRequest(seq, text)
+        val request = AnalyzeRequest(seq, text, fromGame, speaker?.takeIf { it.isNotBlank() })
+        _current.value = request
+        _pending.value = request
     }
 
     /** Called by the analyzer once it has taken the request. */

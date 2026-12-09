@@ -6,6 +6,8 @@ import android.content.Context
 import android.content.Intent
 import android.hardware.display.DisplayManager
 import android.util.Log
+import android.view.Display
+import com.yomidroid.service.YomidroidAccessibilityService
 import com.yomidroid.MainActivity
 
 /**
@@ -38,6 +40,17 @@ class IntakeReceiver : BroadcastReceiver() {
         val options = if (displayId >= 0 && isValidDisplay(context, displayId)) {
             ActivityOptions.makeBasic().setLaunchDisplayId(displayId).toBundle()
         } else null
+        // Starting an activity makes its display the "top focused" one even though the analyzer's
+        // window won't take keys. Remember the game in front on the main screen so MainActivity can
+        // bring it straight back to the front, which hands the gamepad back to it.
+        if (options != null && displayId != Display.DEFAULT_DISPLAY) {
+            val front = YomidroidAccessibilityService.instance?.appPackageOnDisplay(Display.DEFAULT_DISPLAY)
+            Log.i(TAG, "Analyzer to display $displayId; will hand focus back to $front")
+            front?.let {
+                launch.putExtra(MainActivity.EXTRA_REFOCUS_PACKAGE, it)
+                    .putExtra(MainActivity.EXTRA_REFOCUS_DISPLAY, Display.DEFAULT_DISPLAY)
+            }
+        }
         try {
             context.startActivity(launch, options)
         } catch (e: Exception) {

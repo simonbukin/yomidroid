@@ -553,11 +553,14 @@ private fun ParseTab(
             item { FreshScanBanner(onLoadLatestScan) }
         }
         item {
+            // A line from a game: label it with who said it (until the text is edited)
+            val received by IntakeRepository.current.collectAsState()
+            val speaker = received?.takeIf { it.text == sentence }?.speaker
             OutlinedTextField(
                 value = sentence,
                 onValueChange = onSentenceChange,
                 modifier = Modifier.fillMaxWidth(),
-                label = { Text("Japanese text") },
+                label = { Text(speaker ?: "Japanese text") },
                 placeholder = { Text("Paste or scan text to analyze…") },
                 maxLines = 4,
                 trailingIcon = {

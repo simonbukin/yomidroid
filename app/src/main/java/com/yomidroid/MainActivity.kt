@@ -4,7 +4,6 @@ import android.content.Intent
 import android.content.res.Configuration
 import android.os.Bundle
 import android.provider.Settings
-import android.view.MotionEvent
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -94,7 +93,10 @@ class MainActivity : ComponentActivity() {
         val fromHistory = (intent?.flags ?: 0) and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY != 0
         if (savedInstanceState == null && !fromHistory) {
             handleTextIntent(intent)
-            if (intent?.getBooleanExtra(EXTRA_PASSIVE, false) == true) enterPassiveFocus()
+            if (intent?.getBooleanExtra(EXTRA_PASSIVE, false) == true) {
+                enterPassiveFocus()
+                handFocusBack(intent)
+            }
         }
         setContent {
             val context = LocalContext.current
@@ -125,7 +127,14 @@ class MainActivity : ComponentActivity() {
                 // jump to Now, which switches to Parse and analyzes it.
                 val pendingAnalyze by IntakeRepository.pending.collectAsState()
                 LaunchedEffect(pendingAnalyze?.seq) {
-                    if (pendingAnalyze != null) currentScreen = Screen.Now
+                    val req = pendingAnalyze ?: return@LaunchedEffect
+                    if (req.fromGame) enterPassiveFocus()
+                    // Browsing the log: stay put (it fills in live); Parse picks the latest line up on return.
+                    if (!(req.fromGame && currentScreen == Screen.ReceivedLog)) currentScreen = Screen.Now
+                }
+                // Passive (game) focus only suits reading screens; anywhere else the reader may type.
+                LaunchedEffect(currentScreen) {
+                    if (currentScreen != Screen.Now && currentScreen != Screen.ReceivedLog) exitPassiveFocus()
                 }
 
                 LaunchedEffect(pendingKanji) {
@@ -149,8 +158,8 @@ class MainActivity : ComponentActivity() {
                     Screen.HistorySettings -> HistorySettingsScreen(onBack = { currentScreen = Screen.Settings })
                     Screen.ReceivedLog -> ReceivedTextScreen(
                         onBack = { currentScreen = Screen.Now },
-                        onOpen = { text ->
-                            IntakeRepository.requestAnalyze(text)
+                        onOpen = { text, speaker ->
+                            IntakeRepository.requestAnalyze(text, speaker = speaker)
                             currentScreen = Screen.Now
                         }
                     )
@@ -190,28 +199,55 @@ class MainActivity : ComponentActivity() {
             pendingKanji = it
         }
         handleTextIntent(intent)
-        if (intent.getBooleanExtra(EXTRA_PASSIVE, false)) enterPassiveFocus()
+        if (intent.getBooleanExtra(EXTRA_PASSIVE, false)) {
+            enterPassiveFocus()
+            handFocusBack(intent)
+        }
     }
 
     /**
-     * Shown on the second screen by a game-text sender (Hookerino): don't take input focus, so the
-     * game on the other screen keeps the gamepad/keyboard. The first touch on Yomidroid makes it
-     * focusable again (that's the reader choosing to use it).
+     * Game-reading mode, for the second screen while a game-text sender (Hookerino) feeds lines:
+     * the window stays NOT_FOCUSABLE, so touches still work (tap words, scroll, open the log) but
+     * Android never moves key focus here — the gamepad keeps driving the game on the other screen,
+     * even right after a tap. Left when the reader goes to a screen that may need typing.
      */
     private var passiveFocus = false
 
     private fun enterPassiveFocus() {
-        if (passiveFocus || hasWindowFocus()) return
+        // No hasWindowFocus() guard: each display keeps its own focused window, so Yomidroid reports
+        // focus on the second screen even while the game's display holds the gamepad.
+        if (passiveFocus) return
         passiveFocus = true
         window.addFlags(WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE)
     }
 
-    override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
-        if (passiveFocus && ev.actionMasked == MotionEvent.ACTION_DOWN) {
-            passiveFocus = false
-            window.clearFlags(WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE)
-        }
-        return super.dispatchTouchEvent(ev)
+    /**
+     * After popping up on the second screen for a game line, bring the game (the app that was in
+     * front on the main screen) back to the front so its display is the top focused one again and
+     * the gamepad keeps driving it. Uses the launcher intent, which reuses the game's existing task.
+     */
+    private fun handFocusBack(intent: Intent) {
+        val pkg = intent.getStringExtra(EXTRA_REFOCUS_PACKAGE) ?: return
+        val display = intent.getIntExtra(EXTRA_REFOCUS_DISPLAY, android.view.Display.DEFAULT_DISPLAY)
+        window.decorView.postDelayed({
+            val launch = packageManager.getLaunchIntentForPackage(pkg)
+            if (launch == null) {
+                android.util.Log.w("MainActivity", "No launch intent for $pkg: can't hand focus back")
+                return@postDelayed
+            }
+            launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            try {
+                startActivity(launch, android.app.ActivityOptions.makeBasic().setLaunchDisplayId(display).toBundle())
+            } catch (e: Exception) {
+                android.util.Log.w("MainActivity", "Could not hand focus back to $pkg", e)
+            }
+        }, 250)
+    }
+
+    private fun exitPassiveFocus() {
+        if (!passiveFocus) return
+        passiveFocus = false
+        window.clearFlags(WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE)
     }
 
     /** Accepts ANALYZE / SEND / PROCESS_TEXT text from other apps. No-op for any other intent. */
@@ -255,6 +291,8 @@ class MainActivity : ComponentActivity() {
         const val EXTRA_OPEN_KANJI = "open_kanji"
         /** Set by IntakeReceiver: came up for a sender on another screen, don't steal input focus. */
         const val EXTRA_PASSIVE = "com.yomidroid.extra.PASSIVE"
+        const val EXTRA_REFOCUS_PACKAGE = "com.yomidroid.extra.REFOCUS_PACKAGE"
+        const val EXTRA_REFOCUS_DISPLAY = "com.yomidroid.extra.REFOCUS_DISPLAY"
 
         @Volatile private var visibleCount = 0
         /** True while any MainActivity instance is started (on screen). Used by IntakeReceiver. */

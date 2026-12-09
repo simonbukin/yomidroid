@@ -34,7 +34,7 @@ import java.util.Locale
 @Composable
 fun ReceivedTextScreen(
     onBack: () -> Unit,
-    onOpen: (String) -> Unit
+    onOpen: (text: String, speaker: String?) -> Unit
 ) {
     val context = LocalContext.current
     val dao = remember { AppDatabase.getInstance(context).receivedTextDao() }
@@ -123,7 +123,7 @@ fun ReceivedTextScreen(
                 items(shown, key = { it.id }) { entry ->
                     ReceivedRow(
                         entry = entry,
-                        onClick = { onOpen(entry.text) },
+                        onClick = { onOpen(entry.text, entry.speaker) },
                         onDelete = { scope.launch { withContext(Dispatchers.IO) { dao.delete(entry.id) } } }
                     )
                     HorizontalDivider()

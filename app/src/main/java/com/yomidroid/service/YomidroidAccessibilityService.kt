@@ -324,6 +324,11 @@ class YomidroidAccessibilityService : AccessibilityService() {
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
         if (event == null) return
+        // Native game windows (one SurfaceView, no node tree) have no root to read a package from;
+        // their window-state events still carry it.
+        if (event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
+            event.packageName?.toString()?.let { if (event.windowId >= 0) packageByWindowId[event.windowId] = it }
+        }
 
         // Refresh foreground-app attribution by enumerating windows across all displays
         // (covers dual-screen devices like the AYN Thor where the game lives on a
@@ -333,6 +338,22 @@ class YomidroidAccessibilityService : AccessibilityService() {
             AccessibilityEvent.TYPE_WINDOWS_CHANGED -> refreshForegroundApp()
         }
     }
+
+    /**
+     * The app in front on [displayId] (the focused application window, else the topmost), not us.
+     * Used to hand input focus back to a game after the analyzer pops up on the second screen.
+     */
+    fun appPackageOnDisplay(displayId: Int): String? {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return null
+        val list = try { windowsOnAllDisplays.get(displayId) } catch (e: Exception) { null } ?: return null
+        return list.asSequence()
+            .filter { it.type == AccessibilityWindowInfo.TYPE_APPLICATION }
+            .sortedWith(compareByDescending<AccessibilityWindowInfo> { it.isFocused }.thenByDescending { it.layer })
+            .mapNotNull { it.root?.packageName?.toString() ?: packageByWindowId[it.id] }
+            .firstOrNull { it != packageName }
+    }
+
+    private val packageByWindowId = java.util.concurrent.ConcurrentHashMap<Int, String>()
 
     /**
      * Pick the topmost (highest layer) TYPE_APPLICATION window across every connected
